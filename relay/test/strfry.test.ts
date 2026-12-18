@@ -74,6 +74,17 @@ after(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
+// The fixtures' clock moved on by whole days to today, and a feed's events moved
+// with it: the relay drops expired items by its own clock, which can't be set.
+const DAY = 86400;
+const daysOn = Math.floor((Date.now() / 1000 - NOW) / DAY);
+const TODAY = NOW + daysOn * DAY;
+
+function movedToToday(ics: string): string {
+  return ics.replace(/^(DT(?:START|END);TZID=[^:]+:)(\d{4})(\d{2})(\d{2})(?=T)/gm, (_, name, y, m, d) =>
+    name + new Date(Date.UTC(+y, +m - 1, +d + daysOn)).toISOString().slice(0, 10).replaceAll('-', ''));
+}
+
 async function refusal(event: ReturnType<typeof finalizeEvent>): Promise<string | null> {
   try {
     await Promise.all(pool.publish([url], event));
@@ -100,13 +111,13 @@ test('the poll service publishes through the write policy; strangers get nothing
   const indexKey = generateSecretKey();
   const index = getPublicKey(indexKey);
   const id = identify(feedUrlFor('meetup-pythonsd.ics'));
-  dir.add({ d: id.d, role: id.role, source: id.source, feedUrl: id.feedUrl, pageUrl: id.pageUrl, name: null, description: null, image: null, location: null, g: null, foundVia: 'maintainer', addedAt: NOW });
-  const clock = { now: NOW };
+  dir.add({ d: id.d, role: id.role, source: id.source, feedUrl: id.feedUrl, pageUrl: id.pageUrl, name: null, description: null, image: null, location: null, g: null, foundVia: 'maintainer', addedAt: TODAY });
+  const clock = { now: TODAY };
   const publisher = relayPublisher(settings, () => {});
   const indexer = createIndexer({
     db, dir, queues, events: eventStore(db), vault, indexKey, settings, publisher,
     now: () => clock.now,
-    fetch: async (u) => ({ status: 'ok', text: readFixture('meetup-pythonsd.ics'), etag: null, lastModified: null, finalUrl: u }),
+    fetch: async (u) => ({ status: 'ok', text: movedToToday(readFixture('meetup-pythonsd.ics')), etag: null, lastModified: null, finalUrl: u }),
     log: () => {},
   });
   try {
@@ -128,9 +139,9 @@ test('the poll service publishes through the write policy; strangers get nothing
     assert.match((await refusal(othersDeletion))!, /blocked: .*your own events/);
 
     // A removal withdraws the calendar's items at once.
-    const { id: request } = queues.requestRemoval({ d: id.d, message: null, at: NOW });
-    queues.resolveRemoval(request, 'approved', NOW);
-    clock.now = NOW + 60;
+    const { id: request } = queues.requestRemoval({ d: id.d, message: null, at: TODAY });
+    queues.resolveRemoval(request, 'approved', TODAY);
+    clock.now = TODAY + 60;
     const second = await indexer.tick();
     assert.deepEqual(second.removed, [id.d]);
     assert.equal((await pool.querySync([url], { kinds: [39999], authors: [index], '#z': [header] })).length, 0, 'its items are withdrawn');
